@@ -15,7 +15,7 @@ export function mountClient(host) {
     const alt = client.ac === "partner";
     document.getElementById("letter").textContent = alt ? "B" : "A";
     document.body.classList.toggle("alt", alt);
-    const color = alt ? "rgb(36, 69, 255)" : "rgb(255, 204, 0)";
+    const color = alt ? "rgb(255, 204, 0)" : "rgb(36, 69, 255)";
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
   });
 

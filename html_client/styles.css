@@ -11,13 +11,13 @@ body {
   grid-template-rows: 1fr 1fr;
   align-items: center;
   justify-items: center;
-  background-color: rgb(255, 204, 0);
+  background-color: rgb(36, 69, 255);
   padding: 24px;
   overflow: hidden;
 }
 
 body.alt {
-  background-color: rgb(36, 69, 255);
+  background-color: rgb(255, 204, 0);
 }
 
 #btn {
@@ -29,17 +29,17 @@ body.alt {
   font-weight: bold;
   width: 100px;
   height: 100px;
-  background-color: rgb(255, 204, 0);
+  background-color: rgb(36, 69, 255);
   border-radius: 50px;
 
-  box-shadow: 0 6px 0 rgb(214, 171, 0);
+  box-shadow: 0 6px 0 rgb(28, 54, 200);
   border: 2px solid rgba(0, 0, 0, 0.2);
   cursor: pointer;
 }
 
 body.alt #btn {
-  background-color: rgb(36, 69, 255);
-  box-shadow: 0 6px 0 rgb(28, 54, 200);
+  background-color: rgb(255, 204, 0);
+  box-shadow: 0 6px 0 rgb(214, 171, 0);
 }
 
 pre {

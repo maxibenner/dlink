@@ -3,8 +3,8 @@
   "short_name": "Dlink",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "rgb(255, 204, 0)",
-  "theme_color": "rgb(255, 204, 0)",
+  "background_color": "rgb(36, 69, 255)",
+  "theme_color": "rgb(36, 69, 255)",
   "icons": [
     {
       "src": "/icon.png",
