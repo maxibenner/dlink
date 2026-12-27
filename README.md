@@ -1,5 +1,21 @@
 # Dlink
 
+## Voice messages
+
+Deploy the server, browser assets and ESP32 firmware together. Both web clients share `priv/static/src`. The Web Audio microphone requires HTTPS or localhost. Set both client IDs in the UI to the same IDs configured on the devices. The hosted app uses `priv/static/src/main.js`; `html_client/main.js` targets local development. Serve the latter with `python3 -m http.server 5000 --bind 127.0.0.1 --directory html_client`.
+
+The `/v1/:owner/inbox` routes and guard are unchanged. Owner IDs use letters, digits, `_`, `-` and optional internal dot separators. Keep the inbox directory on persistent writable storage. `GET /inbox` (under `/v1/:owner`) returns a JSON boolean. Under that same path:
+
+- `POST /message` takes raw `audio/ogg` (optionally `codecs=opus`) with a known `Content-Length`, not multipart, JSON or HTTP/1 chunked transfer. It acknowledges `{"to": "…", "bytes": 47464}` after an atomic replacement. Limit: 49,152 bytes. Invalid audio, oversize bodies and wrong media types return 422, 413 and 415 respectively, without replacing an existing message.
+- `GET /message` returns the exact Ogg bytes. Existing RIFF/WAVE files stored with the old `.ogg` extension are served as `audio/wav` for browser playback. New WAV uploads are not supported.
+- `DELETE /message` returns a JSON boolean indicating whether a file was removed.
+
+Both encoders take 16 kHz signed 16-bit mono PCM. They emit 12 kbps CBR Opus (30 bytes per 20 ms packet), with up to 50 packets per Ogg page. The profile uses one stream, OpusHead v1, gain/mapping 0, 312 pre-skip ticks and EOS at `312 + 3 × input samples` on the 48 kHz clock. The 30-second limit gives 1,501 packets including lookahead and 47,464 bytes with the standard DLink tags. The server validates framing, duration and page checksums without transcoding.
+
+The browser encoder is local: `libopus-wasm@0.5.2` under `priv/static/src/vendor`, with its license and libopus notices. No CDN or encoder service is required. Run `mix test` for the protocol and endpoints, and `node --test test/browser_*.mjs` (modern Node; FFmpeg for the independent decode check) for client and codec tests.
+
+## Development
+
 To start your Phoenix server:
 
 * Run `mix setup` to install and setup dependencies

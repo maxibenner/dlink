@@ -1,95 +1,156 @@
 defmodule DlinkWeb.MessageController do
   use DlinkWeb, :controller
-  require Logger
 
-  @root Application.compile_env(:dlink, :data_root, "inbox")
-  @read_opts [length: 64_000, read_timeout: 30_000]
+  alias Dlink.{Inbox, OggOpus}
 
-  ##############################################################
-  # Make sure client keys are limited to prevent rouge uploads #
-  ##############################################################
+  @max_bytes OggOpus.max_bytes()
+  @ogg ~r/\A[ \t]*audio\/ogg[ \t]*(?:;[ \t]*codecs[ \t]*=[ \t]*(?:opus|"opus")[ \t]*)?\z/i
 
-  # POST /v1/:owner/inbox/message
-  # Body: raw bytes (e.g., audio/ogg). Saves atomically as "<recipient>.ogg".
-  def upload(conn, %{"owner" => owner}) do
-    tmp = Path.join(@root, "#{owner}.ogg.part")
-    final = Path.join(@root, "#{owner}.ogg")
-    with :ok <- ensure_data_root(),
-         {:ok, fd} <- File.open(tmp, [:write, :raw, :binary]) do
-      case stream_to_fd(conn, fd, 0) do
-        {:ok, total, conn1} ->
-          File.close(fd)
-          File.rename!(tmp, final)
-          json(conn1, %{to: owner, bytes: total})
+  plug :load_inbox
 
-        {:error, :timeout, conn1} ->
-          File.close(fd)
-          File.rm(tmp)
-          send_resp(conn1, 408, "timeout")
+  defp load_inbox(conn, _) do
+    case Inbox.lookup(conn.path_params["owner"]) do
+      {:ok, inbox} -> assign(conn, :inbox, inbox)
+      {:error, :invalid_owner} -> conn |> error(400, :invalid_owner) |> halt()
+      {:error, :storage_unavailable} -> conn |> storage_error() |> halt()
+    end
+  end
+
+  def status(conn, _), do: json(conn, conn.assigns.inbox.present?)
+
+  def delete(conn, _) do
+    case Inbox.delete(conn.assigns.inbox) do
+      {:ok, deleted} -> json(conn, deleted)
+      {:error, _} -> storage_error(conn)
+    end
+  end
+
+  def upload(conn, _) do
+    with [type] <- get_req_header(conn, "content-type"),
+         true <- type =~ @ogg,
+         [] <- get_req_header(conn, "content-encoding") do
+      case get_req_header(conn, "transfer-encoding") do
+        [] -> check_length(conn, get_req_header(conn, "content-length"))
+        # Bandit's HTTP/1 chunked reader buffers the entire body, ignoring :length.
+        _ -> error(conn, 411, :length_required)
       end
     else
-      {:error, reason} ->
-        Logger.error("failed to prepare inbox directory", owner: owner, reason: inspect(reason))
-        send_resp(conn, 500, "storage_unavailable")
+      _ -> error(conn, 415, :unsupported_media_type)
     end
   end
 
-  # GET /v1/:owner/inbox/message  -> file
-  # Serves <owner>.ogg if it exists
-  @spec download(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def download(conn, %{"owner" => owner}) do
-    file_path = Path.join(@root, "#{owner}.ogg")
+  defp check_length(conn, []), do: read_upload(conn, nil, "")
 
-    if File.exists?(file_path) do
-      conn
-      |> put_resp_content_type("audio/ogg")
-      |> send_file(200, file_path)
+  defp check_length(conn, [value]) do
+    # Discard leading zeros and bound the integer conversion, too.
+    case Regex.run(~r/\A0*([1-9][0-9]*|0)\z/, value) do
+      [_, digits] when byte_size(digits) <= 5 ->
+        length = String.to_integer(digits)
+
+        if length <= @max_bytes,
+          do: read_upload(conn, length, ""),
+          else: error(conn, 413, :too_large)
+
+      [_, _] ->
+        error(conn, 413, :too_large)
+
+      nil ->
+        error(conn, 400, :invalid_content_length)
+    end
+  end
+
+  defp check_length(conn, _), do: error(conn, 400, :invalid_content_length)
+
+  defp read_upload(conn, expected, data) do
+    remaining = @max_bytes - byte_size(data)
+    opts = [length: remaining + 1, read_length: 16_384, read_timeout: 15_000]
+
+    case read_chunk(conn, opts) do
+      {_, chunk, conn} when byte_size(chunk) > remaining -> error(conn, 413, :too_large)
+      {:more, "", conn} -> error(conn, 408, :timeout)
+      {:more, chunk, conn} -> read_upload(conn, expected, data <> chunk)
+      {:ok, chunk, conn} -> store(conn, expected, data <> chunk)
+      {:error, reason} when reason in [:timeout, :request_timeout] -> error(conn, 408, :timeout)
+      {:error, _} -> error(conn, 400, :body_read_error)
+    end
+  end
+
+  # Bandit raises on an HTTP/1 read timeout instead of returning {:error, :timeout}.
+  defp read_chunk(conn, opts) do
+    read_body(conn, opts)
+  rescue
+    e in Bandit.HTTPError -> {:error, e.plug_status}
+  end
+
+  defp store(conn, expected, data) when expected != nil and expected != byte_size(data),
+    do: error(conn, 400, :invalid_content_length)
+
+  defp store(conn, _, ""), do: error(conn, 400, :empty_body)
+
+  defp store(conn, _, data) do
+    case Inbox.store(conn.assigns.inbox, data) do
+      :ok -> json(conn, %{to: conn.path_params["owner"], bytes: byte_size(data)})
+      {:error, :invalid_ogg_opus} -> error(conn, 422, :invalid_ogg_opus)
+      {:error, _} -> storage_error(conn)
+    end
+  end
+
+  def download(conn, _) do
+    case File.open(conn.assigns.inbox.path, [:read, :binary, :raw], &send_message(conn, &1)) do
+      {:ok, conn} -> conn
+      {:error, :enoent} -> error(conn, 404, :not_found)
+      {:error, _} -> storage_error(conn)
+    end
+  end
+
+  defp send_message(conn, fd) do
+    case :file.pread(fd, 0, @max_bytes + 1) do
+      {:ok, <<"RIFF", _::32, "WAVE", _::binary>>} ->
+        send_wav(conn, fd)
+
+      {:ok, data} ->
+        if OggOpus.valid?(data) do
+          conn |> audio_headers("audio/ogg", byte_size(data)) |> send_resp(200, data)
+        else
+          error(conn, 422, :invalid_audio)
+        end
+
+      :eof ->
+        error(conn, 422, :invalid_audio)
+
+      {:error, _} ->
+        storage_error(conn)
+    end
+  end
+
+  # Old WAV files can be much larger. Stream from the same open file even if
+  # a concurrent upload replaces the owner's directory entry.
+  defp send_wav(conn, fd) do
+    case :file.position(fd, :eof) do
+      {:ok, size} ->
+        conn |> audio_headers("audio/wav", size) |> send_chunked(200) |> stream_wav(fd, 0)
+
+      {:error, _} ->
+        storage_error(conn)
+    end
+  end
+
+  defp stream_wav(conn, fd, offset) do
+    with {:ok, data} <- :file.pread(fd, offset, 64_000),
+         {:ok, conn} <- chunk(conn, data) do
+      stream_wav(conn, fd, offset + byte_size(data))
     else
-      send_resp(conn, 404, "not found")
+      _ -> conn
     end
   end
 
-  # DELETE /v1/:owner/inbox/message  -> boolean
-  # Deletes <owner>.ogg if it exists, returns whether it was deleted
-  def delete(conn, %{"owner" => owner}) do
-    file_path = Path.join(@root, "#{owner}.ogg")
-
-    deleted =
-      case File.rm(file_path) do
-        :ok -> true
-        {:error, :enoent} -> false
-      end
-
-    json(conn, deleted)
+  defp audio_headers(conn, type, size) do
+    conn
+    |> put_resp_content_type(type, nil)
+    |> put_resp_header("content-length", Integer.to_string(size))
+    |> put_resp_header("cache-control", "no-store, no-transform")
   end
 
-  # GET /v1/:owner/inbox  -> boolean
-  # Checks if <owner>.ogg exists
-  def status(conn, %{"owner" => owner}) do
-    Logger.debug("running")
-    file_path = Path.join([@root, "#{owner}.ogg"])
-    Logger.debug(file_path)
-    exists? = File.exists?(file_path)
-    json(conn, exists?)
-  end
-
-  defp stream_to_fd(conn, fd, acc) do
-    case Plug.Conn.read_body(conn, @read_opts) do
-      {:ok, chunk, conn1} ->
-        if chunk != "", do: :ok = IO.binwrite(fd, chunk)
-        # final chunk
-        {:ok, acc + byte_size(chunk), conn1}
-
-      {:more, chunk, conn1} ->
-        :ok = IO.binwrite(fd, chunk)
-        stream_to_fd(conn1, fd, acc + byte_size(chunk))
-
-      {:error, :timeout} ->
-        {:error, :timeout, conn}
-    end
-  end
-
-  defp ensure_data_root do
-    File.mkdir_p(@root)
-  end
+  defp storage_error(conn), do: error(conn, 500, :storage_unavailable)
+  defp error(conn, status, code), do: conn |> put_status(status) |> json(%{error: code})
 end

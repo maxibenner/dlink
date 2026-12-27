@@ -3,7 +3,7 @@ defmodule DlinkWeb.Router do
 
   pipeline :api do
     plug CORSPlug, origin: "http://localhost:5000"
-    plug :accepts, ["json"]
+    plug :accepts, ["json", "oga", "wav"]
     plug DlinkWeb.Plugs.GuardSecret
   end
 

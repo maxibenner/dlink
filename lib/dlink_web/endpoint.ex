@@ -35,12 +35,9 @@ defmodule DlinkWeb.Endpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
-  plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json],
-    pass: ["*/*"],
-    json_decoder: Phoenix.json_library()
-
-  plug Plug.MethodOverride
+  # The only POST is raw audio. Do not parse JSON/forms or allow a body
+  # parameter to turn an upload into a DELETE before the guard runs.
+  plug :fetch_query_params
   plug Plug.Head
   plug Plug.Session, @session_options
   plug CORSPlug
