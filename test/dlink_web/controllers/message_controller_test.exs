@@ -69,26 +69,74 @@ defmodule DlinkWeb.MessageControllerTest do
       {:ok, conn: put_req_header(conn, "content-type", "audio/ogg")}
     end
 
-    test "links each notification to the recipient without sharing the guard secret", %{
-      conn: conn
+    test "notification works without saved IDs and replies to the uploading client", %{
+      conn: conn,
+      dir: dir
     } do
-      for _ <- 1..2 do
-        assert json_response(post(conn, @message, message()), 200)["to"] == @owner
+      sender = "bob-test-key"
+      {auth, base} = notification(conn |> put_req_header("x-dlink-sender", sender))
+      inbox = base <> "/recipient/inbox"
+      partner = base <> "/partner/inbox"
+      assert json_response(get(auth, inbox), 200)
+      assert_audio(get(auth, inbox <> "/message"), "audio/ogg", message())
+      assert json_response(delete(auth, inbox <> "/message"), 200)
+      refute json_response(get(auth, partner), 200)
+      reply = post(auth, partner <> "/message?owner=someone-else", message())
+      assert json_response(reply, 200) == %{"to" => "partner", "bytes" => byte_size(message())}
+      assert File.read!(Path.join(dir, sender <> ".ogg")) == message()
+    end
 
-        assert_receive {:pushover, "POST", "https://api.pushover.net/1/messages.json", form},
-                       1_000
+    test "a fixed server partner supports devices without a sender header", %{
+      conn: conn,
+      dir: dir
+    } do
+      config = Application.fetch_env!(:dlink, :pushover)
+      Application.put_env(:dlink, :pushover, Map.put(config, :partner_id, "fixed-test-key"))
+      {auth, base} = notification(conn)
+      assert post(auth, base <> "/partner/inbox/message", message()).status == 200
+      assert File.read!(Path.join(dir, "fixed-test-key.ogg")) == message()
+    end
 
-        recipient = "3a4d10dda0abc652ecbd84bf64e07c9d6dbea96b78c2d668cc470bb5a0249cf4"
+    test "restricts invalid and incomplete links and protects replacement messages", %{
+      conn: conn,
+      path: path
+    } do
+      {auth, base} = notification(conn)
+      inbox = base <> "/recipient/inbox"
+      assert get(conn, inbox).status == 401
+      assert get(put_req_header(conn, "authorization", "Bearer bad"), inbox).status == 401
+      assert get(auth, "/v1/notification/other/recipient/inbox").status == 401
+      assert get(auth, base <> "/partner/inbox").status == 409
+      assert_audio(get(auth, inbox <> "/message"), "audio/ogg", message())
+      replacement = headers() <> page(2, 4, 960, [packet()])
+      notification(conn, replacement)
+      assert get(auth, inbox <> "/message").status == 410
+      assert delete(auth, inbox <> "/message").status == 410
+      assert File.read!(path) == replacement
+    end
 
-        assert form == %{
-                 "token" => "app-token",
-                 "user" => "user-key",
-                 "title" => "Dlink",
-                 "message" => "You have a new voice message.",
-                 "url" => DlinkWeb.Endpoint.url() <> "/?recipient=" <> recipient,
-                 "url_title" => "Listen and reply"
-               }
-      end
+    defp notification(conn, data \\ message()) do
+      assert json_response(post(conn, @message, data), 200)["to"] == @owner
+      assert_receive {:pushover, "POST", "https://api.pushover.net/1/messages.json", form}, 1_000
+      recipient = "3a4d10dda0abc652ecbd84bf64e07c9d6dbea96b78c2d668cc470bb5a0249cf4"
+      "access=" <> token = URI.parse(form["url"]).fragment
+      refute form["url"] =~ "test-key"
+
+      assert form == %{
+               "token" => "app-token",
+               "user" => "user-key",
+               "title" => "Dlink",
+               "message" => "You have a new voice message.",
+               "url" => DlinkWeb.Endpoint.url() <> "/?recipient=#{recipient}#access=#{token}",
+               "url_title" => "Listen and reply"
+             }
+
+      auth =
+        conn
+        |> delete_req_header("x-dlink-sender")
+        |> put_req_header("authorization", "Bearer " <> token)
+
+      {auth, "/v1/notification/#{recipient}"}
     end
 
     test "ignores other inboxes and failed uploads", %{conn: conn} do

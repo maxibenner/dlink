@@ -27,7 +27,7 @@ async function audioBlob(blob) {
   throw new Error("Expected an Ogg or WAV message");
 }
 
-export async function request(url, session, { method = "GET", body, download = false } = {}) {
+export async function request(url, session, { method = "GET", body, headers, download = false } = {}) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   const timer = setTimeout(() => controller.abort(new Error("Request timed out")), TIMEOUT_MS);
@@ -35,12 +35,13 @@ export async function request(url, session, { method = "GET", body, download = f
   try {
     const response = await fetch(url, {
       method,
+      headers,
       body,
       signal: controller.signal,
       cache: "no-store",
       redirect: "error",
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     // Keep the deadline active through the entire body, not just the headers.
     const blob = await readBody(response, download ? MAX_DOWNLOAD : MAX_JSON);
     if (download) return await audioBlob(blob);

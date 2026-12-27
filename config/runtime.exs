@@ -43,7 +43,8 @@ if config_env() != :test do
   }
 
   if Enum.all?(Map.values(pushover), &(&1 != "")) do
-    config :dlink, :pushover, pushover
+    partner = String.trim(System.get_env("PUSHOVER_PARTNER_ID", ""))
+    config :dlink, :pushover, Map.put(pushover, :partner_id, if(partner != "", do: partner))
   end
 end
 

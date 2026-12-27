@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mountClient } from "../priv/static/src/app.js";
 
-// Same ID and query value as the Pushover payload test.
-const alice = "alice-test-key_1";
-const search = "?recipient=3a4d10dda0abc652ecbd84bf64e07c9d6dbea96b78c2d668cc470bb5a0249cf4";
+const recipient = "3a4d10dda0abc652ecbd84bf64e07c9d6dbea96b78c2d668cc470bb5a0249cf4";
 const host = "https://example.invalid";
+const base = `/v1/notification/${recipient}`;
 
-function browser(t, keys, replies) {
+function browser(t, replies) {
   const calls = [];
-  t.mock.method(globalThis, "fetch", (url, { method }) => {
+  t.mock.method(globalThis, "fetch", (url, { method, headers }) => {
     calls.push(`${method} ${new URL(url).pathname}`);
+    assert.deepEqual(headers, { Authorization: "Bearer example-token" });
     return replies.shift();
   });
   const audio = { play: t.mock.fn(async () => {}), pause() {}, removeAttribute() {}, load() {} };
@@ -20,13 +20,16 @@ function browser(t, keys, replies) {
     btn: button(), switchBtn: button(), idsBtn: button(),
   };
   const globals = {
-    window: { location: { search }, isSecureContext: true, addEventListener() {} },
+    window: {
+      location: { pathname: "/", search: `?recipient=${recipient}`, hash: "#access=example-token" },
+      history: { replaceState: t.mock.fn() }, addEventListener() {},
+    },
     document: {
       getElementById: id => elements[id], querySelector: () => null, addEventListener() {},
       body: { classList: { toggle() {} } },
     },
-    localStorage: { getItem: key => keys[key], setItem: (key, value) => { keys[key] = value; } },
-    prompt: (_, value) => value,
+    localStorage: { getItem: assert.fail, setItem: assert.fail },
+    prompt: assert.fail,
   };
   for (const [name, value] of Object.entries(globals)) {
     const old = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -36,15 +39,14 @@ function browser(t, keys, replies) {
   return { calls, audio, ...elements };
 }
 
-test("notification for B preloads without playing, then prepares a reply to A after confirmed deletion", async t => {
-  const keys = { keySelf: "bob", keyPartner: alice };
-  const { calls, audio, letter, btn, console } = browser(t, keys, [
+test("a notification preloads and prepares a reply without stored IDs or prompts", async t => {
+  const { calls, audio, switchBtn, idsBtn, btn, console } = browser(t, [
     Response.json(true), new Response("OggSdata"), Response.json(true), Response.json(false),
   ]);
   await mountClient(host);
-  assert.equal(letter.textContent, "B");
-  assert.deepEqual(keys, { keySelf: "bob", keyPartner: alice });
-  assert.deepEqual(calls, [`GET /v1/${alice}/inbox`, `GET /v1/${alice}/inbox/message`]);
+  assert.deepEqual(window.history.replaceState.mock.calls[0].arguments, [null, "", "/"]);
+  assert.ok(switchBtn.hidden && idsBtn.hidden);
+  assert.deepEqual(calls, [`GET ${base}/recipient/inbox`, `GET ${base}/recipient/inbox/message`]);
   assert.equal(audio.play.mock.callCount(), 0);
   assert.match(console.textContent, /click to play/);
   const playing = btn.click();
@@ -52,32 +54,28 @@ test("notification for B preloads without playing, then prepares a reply to A af
   await playing;
   assert.equal(calls.length, 2);
   await btn.click();
-  assert.deepEqual(calls.slice(2), [`DELETE /v1/${alice}/inbox/message`, "GET /v1/bob/inbox"]);
+  assert.deepEqual(calls.slice(2), [`DELETE ${base}/recipient/inbox/message`, `GET ${base}/partner/inbox`]);
   assert.match(console.textContent, /click to record/);
 });
 
-test("an unconfigured browser waits for matching IDs; an old link handles an empty inbox", async t => {
-  const { calls, btn, letter, console } = browser(t, {}, [Response.json(false)]);
+test("an incomplete or expired link never falls back to a saved client", async t => {
+  const { calls, console } = browser(t, [new Response(null, { status: 401 })]);
   await mountClient(host);
-  assert.deepEqual(calls, []);
-  assert.match(console.textContent, /set client IDs/);
-  const ids = [alice, "bob"];
-  globalThis.prompt = () => ids.shift();
-  await btn.click();
-  assert.equal(letter.textContent, "A");
-  assert.deepEqual(calls, [`GET /v1/${alice}/inbox`]);
-  assert.match(console.textContent, /Your inbox is empty/);
+  assert.match(console.textContent, /invalid or expired/);
+  window.location.hash = "";
+  await mountClient(host);
+  assert.match(console.textContent, /Incomplete link/);
+  assert.equal(calls.length, 1);
 });
 
-test("normal launches stay off and switching cancels notification startup", async t => {
-  const { calls, switchBtn, letter, console } = browser(t, { keySelf: alice, keyPartner: "bob" }, []);
-  window.location.search = "";
+test("normal launches stay off and still offer the manual controls", async t => {
+  const { calls, switchBtn, letter, console } = browser(t, []);
+  window.location.search = window.location.hash = "";
+  localStorage.getItem = key => ({ keySelf: "alice", keyPartner: "bob" })[key];
   await mountClient(host);
   assert.equal(console.textContent, "");
-  window.location.search = search;
-  const opening = mountClient(host);
   switchBtn.click();
-  await opening;
   assert.equal(letter.textContent, "B");
+  assert.match(console.textContent, /bob/);
   assert.deepEqual(calls, []);
 });

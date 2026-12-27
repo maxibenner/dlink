@@ -19,8 +19,9 @@ defmodule DlinkWeb.MessageController do
   def status(conn, _), do: json(conn, conn.assigns.inbox.present?)
 
   def delete(conn, _) do
-    case Inbox.delete(conn.assigns.inbox) do
+    case Inbox.delete(conn.assigns.inbox, conn.assigns[:message_digest]) do
       {:ok, deleted} -> json(conn, deleted)
+      {:error, :message_replaced} -> error(conn, 410, :message_replaced)
       {:error, _} -> storage_error(conn)
     end
   end
@@ -91,8 +92,8 @@ defmodule DlinkWeb.MessageController do
     case Inbox.store(conn.assigns.inbox, data) do
       :ok ->
         owner = conn.path_params["owner"]
-        Pushover.notify(owner)
-        json(conn, %{to: owner, bytes: byte_size(data)})
+        Pushover.notify(owner, List.first(get_req_header(conn, "x-dlink-sender")), data)
+        json(conn, %{to: conn.assigns[:notification_role] || owner, bytes: byte_size(data)})
 
       {:error, :invalid_ogg_opus} ->
         error(conn, 422, :invalid_ogg_opus)
@@ -112,14 +113,22 @@ defmodule DlinkWeb.MessageController do
 
   defp send_message(conn, fd) do
     case :file.pread(fd, 0, @max_bytes + 1) do
-      {:ok, <<"RIFF", _::32, "WAVE", _::binary>>} ->
+      {:ok, <<"RIFF", _::32, "WAVE", _::binary>>}
+      when not is_map_key(conn.assigns, :message_digest) ->
         send_wav(conn, fd)
 
       {:ok, data} ->
-        if OggOpus.valid?(data) do
-          conn |> audio_headers("audio/ogg", byte_size(data)) |> send_resp(200, data)
-        else
-          error(conn, 422, :invalid_audio)
+        digest = conn.assigns[:message_digest]
+
+        cond do
+          digest && digest != :crypto.hash(:sha256, data) ->
+            error(conn, 410, :message_replaced)
+
+          OggOpus.valid?(data) ->
+            conn |> audio_headers("audio/ogg", byte_size(data)) |> send_resp(200, data)
+
+          true ->
+            error(conn, 422, :invalid_audio)
         end
 
       :eof ->

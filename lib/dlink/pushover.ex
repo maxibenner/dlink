@@ -5,10 +5,12 @@ defmodule Dlink.Pushover do
 
   @url "https://api.pushover.net/1/messages.json"
 
-  def notify(owner) do
+  def notify(owner, sender, message) do
     case Application.get_env(:dlink, :pushover) do
       %{owner_id: ^owner} = config ->
-        case Task.Supervisor.start_child(__MODULE__.Supervisor, fn -> deliver(config) end) do
+        case Task.Supervisor.start_child(__MODULE__.Supervisor, fn ->
+               deliver(config, sender, message)
+             end) do
           {:ok, _pid} -> :ok
           {:error, _} -> Logger.warning("Could not start Pushover notification")
         end
@@ -20,18 +22,13 @@ defmodule Dlink.Pushover do
     :exit, _ -> Logger.warning("Pushover supervisor unavailable")
   end
 
-  defp deliver(config) do
-    # The full ID includes the guard secret. Only send a selector for the
-    # browser's saved IDs, never the credential itself.
-    recipient = :crypto.hash(:sha256, config.owner_id) |> Base.encode16(case: :lower)
-    link = DlinkWeb.Endpoint.url() <> "/?" <> URI.encode_query(recipient: recipient)
-
+  defp deliver(config, sender, message) do
     form = [
       token: config.app_token,
       user: config.user_key,
       title: "Dlink",
       message: "You have a new voice message.",
-      url: link,
+      url: Dlink.NotificationLink.url(config, sender, message),
       url_title: "Listen and reply"
     ]
 

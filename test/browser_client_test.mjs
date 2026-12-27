@@ -149,6 +149,7 @@ test("mic only on record, retry upload with identical Ogg and reversed A/B roles
   assert.equal(client.state, "readyToPowerDown");
   for (const call of calls.slice(2)) {
     assert.equal(call.method, "POST");
+    assert.deepEqual(call.headers, { "X-Dlink-Sender": "B" });
     assert.equal(call.path, "/v1/A/inbox/message");
     assert.equal(call.body, original);
   }

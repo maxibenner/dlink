@@ -40,6 +40,6 @@ defmodule DlinkWeb.Endpoint do
   plug :fetch_query_params
   plug Plug.Head
   plug Plug.Session, @session_options
-  plug CORSPlug
+  plug CORSPlug, headers: ["X-Dlink-Sender" | CORSPlug.defaults()[:headers]]
   plug DlinkWeb.Router
 end

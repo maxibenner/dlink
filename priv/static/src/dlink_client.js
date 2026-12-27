@@ -28,15 +28,15 @@ async function play(audio, blob, signal) {
 }
 
 export class DLinkClient {
-  constructor({ keySelf, keyPartner, host, consoleElement, audioElement }) {
+  constructor({ keySelf, keyPartner, host, consoleElement, audioElement, notification }) {
     this.keySelf = keySelf;
     this.keyPartner = keyPartner;
     this.host = host;
+    this.notification = notification;
     this.console = consoleElement;
     this.audio = audioElement;
     this.ac = "self";
     this.state = "off";
-    this.fromNotification = false;
     this.session = new AbortController();
   }
 
@@ -49,7 +49,15 @@ export class DLinkClient {
   }
 
   inbox(owner) {
-    return `${this.host}/v1/${encodeURIComponent(owner)}/inbox`;
+    const base = this.notification ? `/v1/notification/${this.notification.recipient}` : "/v1";
+    return `${this.host}${base}/${encodeURIComponent(owner)}/inbox`;
+  }
+
+  request(url, signal, options = {}) {
+    const headers = {};
+    if (this.notification) headers.Authorization = `Bearer ${this.notification.access}`;
+    else if (options.method === "POST") headers["X-Dlink-Sender"] = this.own;
+    return request(url, signal, { ...options, headers });
   }
 
   show(state, message) {
@@ -58,20 +66,18 @@ export class DLinkClient {
     this.console.scrollTop = this.console.scrollHeight;
   }
 
-  powerOn({ fromNotification = false } = {}) {
-    this.fromNotification = fromNotification;
+  powerOn() {
     return this.promptOrContinue("idle", `Client: ${this.own}`, "check your inbox");
   }
 
   // Only skip prompts for reads, never playback, deletion or recording.
   promptOrContinue(state, message, action) {
-    if (!this.fromNotification) return this.show(state, `${message} [click to ${action}]`);
+    if (!this.notification) return this.show(state, `${message} [click to ${action}]`);
     this.show(state, message);
     return this.advance();
   }
 
   powerDown() {
-    this.fromNotification = false;
     this.session.abort();
     this.session = new AbortController();
     this.stopRecording = null;
@@ -100,7 +106,7 @@ export class DLinkClient {
           return await this.checkInbox(previous === "idle", signal);
         case "readyToDownload": {
           this.show("downloading", "Downloading message...");
-          const blob = await request(`${this.inbox(this.own)}/message`, signal, { download: true });
+          const blob = await this.request(`${this.inbox(this.own)}/message`, signal, { download: true });
           signal.throwIfAborted();
           this.audioBlob = blob;
           return this.show("readyToPlay", "Download complete [click to play]");
@@ -109,12 +115,12 @@ export class DLinkClient {
           this.show("playing", "Playing message...");
           await play(this.audio, this.audioBlob, signal);
           signal.throwIfAborted();
-          const action = this.fromNotification ? "delete message and prepare reply" : "delete message from server";
+          const action = this.notification ? "delete message and prepare reply" : "delete message from server";
           return this.show("readyToDelete", `Playback ended [click to ${action}]`);
         }
         case "readyToDelete": {
           this.show("deleting", "Deleting message...");
-          const deleted = await request(`${this.inbox(this.own)}/message`, signal, { method: "DELETE" });
+          const deleted = await this.request(`${this.inbox(this.own)}/message`, signal, { method: "DELETE" });
           signal.throwIfAborted();
           if (typeof deleted !== "boolean") throw new Error("Invalid delete response");
           this.audioBlob = null;
@@ -148,6 +154,14 @@ export class DLinkClient {
       }
     } catch (error) {
       if (signal.aborted) return;
+      if (this.notification && [401, 409, 410].includes(error.status)) {
+        const reason = {
+          401: "This link is invalid or expired.",
+          409: "No reply address. Set PUSHOVER_PARTNER_ID on the server for this device.",
+          410: "Message replaced. Open the latest notification.",
+        }[error.status];
+        return this.show("readyToPowerDown", `${reason} [click to power down]`);
+      }
       const retry = previous === "recording" ? "readyToRecord" : previous;
       this.show(retry, `Error: ${error.message} [click to retry]`);
     }
@@ -155,7 +169,7 @@ export class DLinkClient {
 
   async checkInbox(own, signal) {
     this.show("checking", own ? "Checking your inbox..." : "Checking your partner's inbox...");
-    const full = await request(this.inbox(own ? this.own : this.partner), signal);
+    const full = await this.request(this.inbox(own ? this.own : this.partner), signal);
     signal.throwIfAborted();
     if (typeof full !== "boolean") throw new Error("Invalid inbox response");
     if (own) {
@@ -180,7 +194,7 @@ export class DLinkClient {
       throw new Error("Invalid recording");
     }
     this.show("uploading", "Uploading message...");
-    const result = await request(`${this.inbox(this.partner)}/message`, signal, { method: "POST", body });
+    const result = await this.request(`${this.inbox(this.partner)}/message`, signal, { method: "POST", body });
     signal.throwIfAborted();
     if (result?.to !== this.partner || result.bytes !== body.size) {
       throw new Error("Upload not confirmed");

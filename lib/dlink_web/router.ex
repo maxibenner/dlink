@@ -7,6 +7,10 @@ defmodule DlinkWeb.Router do
     plug DlinkWeb.Plugs.GuardSecret
   end
 
+  pipeline :notification do
+    plug DlinkWeb.Plugs.NotificationAccess
+  end
+
   pipeline :public do
     plug :accepts, ["html"]
   end
@@ -21,6 +25,21 @@ defmodule DlinkWeb.Router do
     pipe_through :api
 
     get "/health", HealthController, :show
+  end
+
+  scope "/v1/notification/:recipient", DlinkWeb do
+    pipe_through [:notification, :api]
+
+    scope "/recipient/inbox", assigns: %{notification_role: :recipient} do
+      get "/", MessageController, :status
+      get "/message", MessageController, :download
+      delete "/message", MessageController, :delete
+    end
+
+    scope "/partner/inbox", assigns: %{notification_role: :partner} do
+      get "/", MessageController, :status
+      post "/message", MessageController, :upload
+    end
   end
 
   scope "/v1", DlinkWeb do

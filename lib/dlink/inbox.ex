@@ -1,8 +1,12 @@
 defmodule Dlink.Inbox do
   @moduledoc "One atomically replaced message per authorized owner."
 
+  def valid_owner?(owner) do
+    byte_size(owner) <= 251 and owner =~ ~r/\A[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\z/
+  end
+
   def lookup(owner) do
-    if byte_size(owner) <= 251 and owner =~ ~r/\A[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\z/ do
+    if valid_owner?(owner) do
       path = Path.join(Application.fetch_env!(:dlink, :data_root), owner <> ".ogg")
 
       case File.lstat(path) do
@@ -30,7 +34,7 @@ defmodule Dlink.Inbox do
         closed = File.close(fd)
 
         with :ok <- written, :ok <- closed do
-          File.rename(tmp, path)
+          locked(path, fn -> File.rename(tmp, path) end)
         end
       after
         File.rm(tmp)
@@ -38,7 +42,29 @@ defmodule Dlink.Inbox do
     end
   end
 
-  def delete(%{path: path}) do
+  # Serialize the digest check and removal with the final upload rename.
+  defp locked(path, fun), do: :global.trans({{__MODULE__, path}, self()}, fun, [node()])
+
+  def delete(%{path: path}, digest) when is_binary(digest) do
+    locked(path, fn ->
+      case File.read(path) do
+        {:ok, data} ->
+          if :crypto.hash(:sha256, data) == digest,
+            do: remove(path),
+            else: {:error, :message_replaced}
+
+        {:error, :enoent} ->
+          {:ok, false}
+
+        error ->
+          error
+      end
+    end)
+  end
+
+  def delete(%{path: path}, nil), do: remove(path)
+
+  defp remove(path) do
     case File.rm(path) do
       :ok -> {:ok, true}
       {:error, :enoent} -> {:ok, false}
