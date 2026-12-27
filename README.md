@@ -22,7 +22,11 @@ Set these environment variables on the server and restart it:
 - `PUSHOVER_APP_TOKEN`: the API token from [registering a Pushover application](https://pushover.net/apps/build).
 - `PUSHOVER_USER_KEY`: your user key from the [Pushover dashboard](https://pushover.net/).
 
-Each successful upload to that inbox, including a replacement, triggers a background notification. Pushover receives a generic alert, not the owner ID or audio. Delivery is best-effort and does not affect the upload. Leave any variable unset or blank to disable notifications.
+Each successful upload to that inbox, including a replacement, triggers a background notification. Delivery is best-effort and does not affect the upload. Leave any of the three variables unset or blank to disable notifications.
+
+**Listen and reply** opens the hosted communicator at `https://<PHX_HOST>/?recipient=…` (production default: `dlink.maximilianbenner.com`). The query value is the SHA-256 fingerprint of the recipient's full ID, not the ID containing the guard secret. Pushover receives neither the full ID nor the audio.
+
+Save both client IDs in the browser that opens Pushover links. The link selects the matching A or B inbox and downloads its current message. If neither ID matches, the app asks you to set them first. Tap to play, then tap to delete the message and check the other inbox before recording a reply. Opening the link alone never plays, deletes, or records audio.
 
 ## Development
 

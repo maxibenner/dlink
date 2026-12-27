@@ -69,7 +69,7 @@ defmodule DlinkWeb.MessageControllerTest do
       {:ok, conn: put_req_header(conn, "content-type", "audio/ogg")}
     end
 
-    test "sends a generic notification for each saved message, including replacements", %{
+    test "links each notification to the recipient without sharing the guard secret", %{
       conn: conn
     } do
       for _ <- 1..2 do
@@ -78,11 +78,15 @@ defmodule DlinkWeb.MessageControllerTest do
         assert_receive {:pushover, "POST", "https://api.pushover.net/1/messages.json", form},
                        1_000
 
+        recipient = "3a4d10dda0abc652ecbd84bf64e07c9d6dbea96b78c2d668cc470bb5a0249cf4"
+
         assert form == %{
                  "token" => "app-token",
                  "user" => "user-key",
                  "title" => "Dlink",
-                 "message" => "You have a new voice message."
+                 "message" => "You have a new voice message.",
+                 "url" => DlinkWeb.Endpoint.url() <> "/?recipient=" <> recipient,
+                 "url_title" => "Listen and reply"
                }
       end
     end

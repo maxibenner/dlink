@@ -21,12 +21,18 @@ defmodule Dlink.Pushover do
   end
 
   defp deliver(config) do
-    # Owner IDs contain the guard secret. Never send them or log request details.
+    # The full ID includes the guard secret. Only send a selector for the
+    # browser's saved IDs, never the credential itself.
+    recipient = :crypto.hash(:sha256, config.owner_id) |> Base.encode16(case: :lower)
+    link = DlinkWeb.Endpoint.url() <> "/?" <> URI.encode_query(recipient: recipient)
+
     form = [
       token: config.app_token,
       user: config.user_key,
       title: "Dlink",
-      message: "You have a new voice message."
+      message: "You have a new voice message.",
+      url: link,
+      url_title: "Listen and reply"
     ]
 
     request = Req.new(Map.get(config, :req_options, []))

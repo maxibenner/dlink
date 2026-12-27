@@ -36,6 +36,7 @@ export class DLinkClient {
     this.audio = audioElement;
     this.ac = "self";
     this.state = "off";
+    this.fromNotification = false;
     this.session = new AbortController();
   }
 
@@ -57,11 +58,20 @@ export class DLinkClient {
     this.console.scrollTop = this.console.scrollHeight;
   }
 
-  powerOn() {
-    this.show("idle", `Client: ${this.own} [click to check your inbox]`);
+  powerOn({ fromNotification = false } = {}) {
+    this.fromNotification = fromNotification;
+    return this.promptOrContinue("idle", `Client: ${this.own}`, "check your inbox");
+  }
+
+  // Only skip prompts for reads, never playback, deletion or recording.
+  promptOrContinue(state, message, action) {
+    if (!this.fromNotification) return this.show(state, `${message} [click to ${action}]`);
+    this.show(state, message);
+    return this.advance();
   }
 
   powerDown() {
+    this.fromNotification = false;
     this.session.abort();
     this.session = new AbortController();
     this.stopRecording = null;
@@ -95,11 +105,13 @@ export class DLinkClient {
           this.audioBlob = blob;
           return this.show("readyToPlay", "Download complete [click to play]");
         }
-        case "readyToPlay":
+        case "readyToPlay": {
           this.show("playing", "Playing message...");
           await play(this.audio, this.audioBlob, signal);
           signal.throwIfAborted();
-          return this.show("readyToDelete", "Playback ended [click to delete message from server]");
+          const action = this.fromNotification ? "delete message and prepare reply" : "delete message from server";
+          return this.show("readyToDelete", `Playback ended [click to ${action}]`);
+        }
         case "readyToDelete": {
           this.show("deleting", "Deleting message...");
           const deleted = await request(`${this.inbox(this.own)}/message`, signal, { method: "DELETE" });
@@ -107,7 +119,7 @@ export class DLinkClient {
           if (typeof deleted !== "boolean") throw new Error("Invalid delete response");
           this.audioBlob = null;
           const status = deleted ? "Message deleted" : "Message already gone";
-          return this.show("readyToCheckPartner", `${status} [click to check your partner's inbox]`);
+          return this.promptOrContinue("readyToCheckPartner", status, "check your partner's inbox");
         }
         case "readyToRecord": {
           this.show("starting", "Waiting for microphone...");
@@ -148,7 +160,7 @@ export class DLinkClient {
     if (typeof full !== "boolean") throw new Error("Invalid inbox response");
     if (own) {
       if (full) {
-        this.show("readyToDownload", "You have a new message [click to download]");
+        return this.promptOrContinue("readyToDownload", "You have a new message", "download");
       } else {
         this.show("readyToCheckPartner", "Your inbox is empty [click to check your partner's inbox]");
       }

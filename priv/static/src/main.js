@@ -1,3 +1,3 @@
 import { mountClient } from "./app.js";
 
-mountClient("https://dlink.maximilianbenner.com");
+mountClient(window.location.origin);
