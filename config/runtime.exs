@@ -35,6 +35,18 @@ guard_secret =
 
 config :dlink, :guard_secret, guard_secret
 
+if config_env() != :test do
+  pushover = %{
+    owner_id: String.trim(System.get_env("PUSHOVER_OWNER_ID", "")),
+    app_token: String.trim(System.get_env("PUSHOVER_APP_TOKEN", "")),
+    user_key: String.trim(System.get_env("PUSHOVER_USER_KEY", ""))
+  }
+
+  if Enum.all?(Map.values(pushover), &(&1 != "")) do
+    config :dlink, :pushover, pushover
+  end
+end
+
 if config_env() == :prod do
   # The secret key base is used to sign/encrypt cookies and other secrets.
   # A default value is used in config/dev.exs and config/test.exs but you

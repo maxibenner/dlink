@@ -48,6 +48,77 @@ defmodule DlinkWeb.MessageControllerTest do
     assert json_response(get(conn, @inbox), 200) == false
   end
 
+  describe "Pushover notifications" do
+    setup %{conn: conn} do
+      test_pid = self()
+
+      plug = fn req ->
+        {:ok, body, req} = read_body(req)
+        send(test_pid, {:pushover, req.method, request_url(req), URI.decode_query(body)})
+        Req.Test.json(req, %{status: 1})
+      end
+
+      Application.put_env(:dlink, :pushover, %{
+        owner_id: @owner,
+        app_token: "app-token",
+        user_key: "user-key",
+        req_options: [plug: plug]
+      })
+
+      on_exit(fn -> Application.delete_env(:dlink, :pushover) end)
+      {:ok, conn: put_req_header(conn, "content-type", "audio/ogg")}
+    end
+
+    test "sends a generic notification for each saved message, including replacements", %{
+      conn: conn
+    } do
+      for _ <- 1..2 do
+        assert json_response(post(conn, @message, message()), 200)["to"] == @owner
+
+        assert_receive {:pushover, "POST", "https://api.pushover.net/1/messages.json", form},
+                       1_000
+
+        assert form == %{
+                 "token" => "app-token",
+                 "user" => "user-key",
+                 "title" => "Dlink",
+                 "message" => "You have a new voice message."
+               }
+      end
+    end
+
+    test "ignores other inboxes and failed uploads", %{conn: conn} do
+      other = "/v1/#{@owner}-other/inbox/message?owner=#{@owner}"
+      assert post(conn, other, message()).status == 200
+      assert post(conn, @message, "bad audio").status == 422
+      refute_receive {:pushover, _, _, _}
+    end
+
+    @tag capture_log: true
+    test "a Pushover timeout does not affect the upload", %{conn: conn, path: path} do
+      test_pid = self()
+
+      plug = fn req ->
+        send(test_pid, {:attempted, self()})
+
+        receive do
+          :fail -> Req.Test.transport_error(req, :timeout)
+        after
+          2_000 -> raise "upload blocked on Pushover"
+        end
+      end
+
+      config = Application.fetch_env!(:dlink, :pushover)
+      Application.put_env(:dlink, :pushover, %{config | req_options: [plug: plug]})
+      assert json_response(post(conn, @message, message()), 200)["to"] == @owner
+      assert_receive {:attempted, worker}, 1_000
+      ref = Process.monitor(worker)
+      send(worker, :fail)
+      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 1_000
+      assert File.read!(path) == message()
+    end
+  end
+
   test "the byte limit is inclusive and enforced independently of the declared length", %{
     conn: conn,
     path: path

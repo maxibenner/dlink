@@ -1,7 +1,7 @@
 defmodule DlinkWeb.MessageController do
   use DlinkWeb, :controller
 
-  alias Dlink.{Inbox, OggOpus}
+  alias Dlink.{Inbox, OggOpus, Pushover}
 
   @max_bytes OggOpus.max_bytes()
   @ogg ~r/\A[ \t]*audio\/ogg[ \t]*(?:;[ \t]*codecs[ \t]*=[ \t]*(?:opus|"opus")[ \t]*)?\z/i
@@ -89,9 +89,16 @@ defmodule DlinkWeb.MessageController do
 
   defp store(conn, _, data) do
     case Inbox.store(conn.assigns.inbox, data) do
-      :ok -> json(conn, %{to: conn.path_params["owner"], bytes: byte_size(data)})
-      {:error, :invalid_ogg_opus} -> error(conn, 422, :invalid_ogg_opus)
-      {:error, _} -> storage_error(conn)
+      :ok ->
+        owner = conn.path_params["owner"]
+        Pushover.notify(owner)
+        json(conn, %{to: owner, bytes: byte_size(data)})
+
+      {:error, :invalid_ogg_opus} ->
+        error(conn, 422, :invalid_ogg_opus)
+
+      {:error, _} ->
+        storage_error(conn)
     end
   end
 

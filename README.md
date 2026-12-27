@@ -14,6 +14,16 @@ Both encoders take 16 kHz signed 16-bit mono PCM. They emit 12 kbps CBR Opus (30
 
 The browser encoder is local: `libopus-wasm@0.5.2` under `priv/static/src/vendor`, with its license and libopus notices. No CDN or encoder service is required. Run `mix test` for the protocol and endpoints, and `node --test test/browser_*.mjs` (modern Node; FFmpeg for the independent decode check) for client and codec tests.
 
+## Pushover notifications (optional)
+
+Set these environment variables on the server and restart it:
+
+- `PUSHOVER_OWNER_ID`: the recipient's full Dlink client ID, including the guard secret. Matching is exact and case-sensitive.
+- `PUSHOVER_APP_TOKEN`: the API token from [registering a Pushover application](https://pushover.net/apps/build).
+- `PUSHOVER_USER_KEY`: your user key from the [Pushover dashboard](https://pushover.net/).
+
+Each successful upload to that inbox, including a replacement, triggers a background notification. Pushover receives a generic alert, not the owner ID or audio. Delivery is best-effort and does not affect the upload. Leave any variable unset or blank to disable notifications.
+
 ## Development
 
 To start your Phoenix server:
